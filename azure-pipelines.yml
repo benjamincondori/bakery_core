@@ -1,240 +1,401 @@
-# Pipeline DevOps Multistage - Bakery Core API
-# Estructura: CI → Testing → Delivery
-# Trigger automático en cambios en main
-
 trigger:
-  - main
+  branches:
+    include:
+      - main
 
-pool:
-  vmImage: 'ubuntu-latest'
+# =========================================================
+# VARIABLES GLOBALES
+# =========================================================
+# Aquí se definen variables reutilizables en todo el pipeline.
+# Esto evita repetir valores y facilita mantenimiento.
 
 variables:
+  # Grupo de variables secretas creado en Azure DevOps
+  # Contiene valores sensibles como DATABASE_URL
   - group: bakery-secrets
+
+  # Máquina virtual que ejecutará los jobs
+  - name: vmImage
+    value: ubuntu-latest
+
+  # URL del Azure Container Registry
+  - name: acrLoginServer
+    value: grupohreg.azurecr.io
+
+  # Nombre del repositorio de imagen Docker
   - name: imageName
-    value: 'bakery-core'
+    value: backend
+
+  # Tag único para identificar cada build
   - name: imageTag
-    value: '$(Build.BuildId)'
-  - name: nodeVersion
-    value: '24.15.0'
+    value: $(Build.BuildId)
+
+  # Nombre de la aplicación en Azure App Service
+  - name: webAppName
+    value: grupo-h-backend
+
+  # Resource Group donde está desplegada la aplicación
+  - name: resourceGroup
+    value: rg-grupo-h
+
+# =========================================================
+# STAGES DEL PIPELINE
+# =========================================================
+# El pipeline está dividido en 3 etapas principales:
+#
+# 1. Testing
+#    - Instala dependencias con pnpm
+#    - Genera el cliente Prisma
+#    - Ejecuta pruebas automatizadas
+#    - Valida calidad del código
+#
+# 2. CI (Continuous Integration)
+#    - Construye la imagen Docker (el Dockerfile maneja
+#      la instalación, generación de Prisma y compilación)
+#    - Publica la imagen en Azure Container Registry
+#
+# 3. Delivery
+#    - Configura variables de entorno
+#    - Despliega el contenedor en Azure App Service
+#
+# Flujo:
+# Testing → CI → Delivery
+# =========================================================
 
 stages:
-  # ============================================================================
-  # STAGE 1: CI (Integración Continua)
-  # Objetivo: Validar que el código compila correctamente
-  # ============================================================================
-  - stage: CI
-    displayName: 'Stage 1: CI - Integración Continua'
-    jobs:
-      - job: BuildJob
-        displayName: 'Build: Compilar aplicación'
-        steps:
-          # Paso 1: Instalar SDK de Node.js
-          - task: UseNode@1
-            displayName: 'Instalar Node.js SDK (v$(nodeVersion))'
+
+# =========================================================
+# STAGE 1 — TESTING
+# =========================================================
+# Objetivo:
+# Validar que la aplicación funciona correctamente
+# antes de construir y publicar la imagen Docker.
+#
+# En esta etapa:
+# - Se instalan dependencias con pnpm
+# - Se genera el cliente Prisma
+# - Se ejecutan pruebas automatizadas
+# - Se valida calidad del código
+#
+# Resultado:
+# Solo si las pruebas pasan correctamente,
+# el pipeline continuará al build de la imagen.
+# =========================================================
+
+- stage: Testing
+  displayName: '🧪 Testing'
+
+  jobs:
+
+  # =======================================================
+  # JOB: AutomatedTests
+  # =======================================================
+  # Ejecuta pruebas unitarias y validaciones de calidad.
+  # =======================================================
+
+  - job: AutomatedTests
+    displayName: 'Pruebas Automatizadas'
+
+    pool:
+      vmImage: $(vmImage)
+
+    steps:
+
+    # -----------------------------------------------------
+    # STEP 1 — Obtener código fuente
+    # -----------------------------------------------------
+
+    - checkout: self
+
+    # -----------------------------------------------------
+    # STEP 2 — Configurar Node.js
+    # -----------------------------------------------------
+    # Fija la versión de Node.js para garantizar un entorno
+    # consistente con el Dockerfile (node:22-alpine).
+    # -----------------------------------------------------
+
+    - task: NodeTool@0
+      displayName: 'Configurar Node.js'
+      inputs:
+        versionSpec: '22.x'
+
+    # -----------------------------------------------------
+    # STEP 3 — Instalar dependencias
+    # -----------------------------------------------------
+    # El proyecto usa pnpm como gestor de paquetes.
+    # Se instala globalmente y luego se usa el lockfile
+    # para garantizar reproducibilidad.
+    # -----------------------------------------------------
+
+    - script: |
+        echo "Instalando dependencias..."
+        npm install -g pnpm@9.15.9
+        pnpm install --frozen-lockfile
+      displayName: 'Instalar dependencias'
+
+    # -----------------------------------------------------
+    # STEP 4 — Generar cliente Prisma
+    # -----------------------------------------------------
+    # Genera los tipos TypeScript de Prisma necesarios
+    # para compilar y ejecutar los tests correctamente.
+    # Sin este paso, el compilador no encuentra los tipos.
+    # -----------------------------------------------------
+
+    - script: |
+        echo "Generando cliente Prisma..."
+        pnpm exec prisma generate
+      displayName: 'Generar cliente Prisma'
+
+    # -----------------------------------------------------
+    # STEP 5 — Ejecutar pruebas unitarias
+    # -----------------------------------------------------
+    # Ejecuta los tests automáticos del proyecto con Jest.
+    # -----------------------------------------------------
+
+    - script: |
+        echo "Ejecutando pruebas..."
+        pnpm run test
+      displayName: 'Ejecutar pruebas unitarias'
+
+    # -----------------------------------------------------
+    # STEP 6 — Validación de calidad de código
+    # -----------------------------------------------------
+    # Ejecuta reglas de lint para validar buenas prácticas
+    # y detectar errores de estilo o sintaxis.
+    # -----------------------------------------------------
+
+    - script: |
+        echo "Validando calidad de código..."
+        pnpm run lint
+      displayName: 'Validar calidad de código'
+
+# =========================================================
+# STAGE 2 — CONTINUOUS INTEGRATION (CI)
+# =========================================================
+# Objetivo:
+# Construir y publicar la imagen Docker una vez que
+# los tests han pasado correctamente.
+#
+# En esta etapa:
+# - Se construye la imagen Docker usando el Dockerfile
+#   (que internamente instala dependencias, genera Prisma
+#   y compila la aplicación con pnpm)
+# - Se publica la imagen en Azure Container Registry
+#
+# Resultado:
+# La imagen queda disponible para ser desplegada.
+# =========================================================
+
+- stage: CI
+  displayName: '🔨 Continuous Integration'
+
+  dependsOn: Testing
+
+  jobs:
+
+  # =======================================================
+  # JOB: BuildAndContainerize
+  # =======================================================
+  # Este job se encarga de:
+  # - Crear la imagen Docker
+  # - Subir la imagen al Azure Container Registry
+  # =======================================================
+
+  - job: BuildAndContainerize
+    displayName: 'Build y Contenerización'
+
+    pool:
+      vmImage: $(vmImage)
+
+    steps:
+
+    # -----------------------------------------------------
+    # STEP 1 — Obtener código fuente
+    # -----------------------------------------------------
+
+    - checkout: self
+
+    # -----------------------------------------------------
+    # STEP 2 — Login al Azure Container Registry
+    # -----------------------------------------------------
+    # Autentica el pipeline contra Azure Container Registry
+    # para poder subir imágenes Docker.
+    # -----------------------------------------------------
+
+    - task: Docker@2
+      displayName: 'Login al Azure Container Registry'
+
+      inputs:
+        command: login
+        containerRegistry: acr-connection
+
+    # -----------------------------------------------------
+    # STEP 3 — Construir imagen Docker
+    # -----------------------------------------------------
+    # Crea la imagen Docker usando el Dockerfile.
+    # El Dockerfile es multi-stage y maneja internamente:
+    # - pnpm install --frozen-lockfile
+    # - prisma generate
+    # - nest build
+    #
+    # Se generan dos tags:
+    # - BuildId (único por ejecución)
+    # - latest
+    # -----------------------------------------------------
+
+    - task: Docker@2
+      displayName: 'Construir imagen Docker'
+
+      inputs:
+        command: build
+        containerRegistry: acr-connection
+        repository: $(imageName)
+        dockerfile: Dockerfile
+
+        tags: |
+          $(imageTag)
+          latest
+
+    # -----------------------------------------------------
+    # STEP 4 — Publicar imagen Docker
+    # -----------------------------------------------------
+    # Envía la imagen Docker al Azure Container Registry.
+    #
+    # Esto permite que Azure App Service pueda descargarla
+    # posteriormente para el despliegue.
+    # -----------------------------------------------------
+
+    - task: Docker@2
+      displayName: 'Publicar imagen en Azure Container Registry'
+
+      inputs:
+        command: push
+        containerRegistry: acr-connection
+        repository: $(imageName)
+
+        tags: |
+          $(imageTag)
+          latest
+
+# =========================================================
+# STAGE 3 — DELIVERY
+# =========================================================
+# Objetivo:
+# Desplegar automáticamente la aplicación en Azure.
+#
+# En esta etapa:
+# - Se configuran variables de entorno
+# - Se despliega el contenedor Docker
+#
+# Resultado:
+# La aplicación queda publicada en Azure App Service.
+# =========================================================
+
+- stage: Delivery
+  displayName: '🚀 Continuous Delivery'
+
+  dependsOn: CI
+
+  # Solo despliega si todos los stages anteriores fueron exitosos
+  condition: succeeded()
+
+  jobs:
+
+  # =======================================================
+  # JOB: DeployToAzure
+  # =======================================================
+  # Realiza el despliegue de la aplicación contenedorizada
+  # hacia Azure App Service.
+  # =======================================================
+
+  - deployment: DeployToAzure
+    displayName: 'Despliegue en Azure App Service'
+
+    environment: production
+
+    pool:
+      vmImage: $(vmImage)
+
+    strategy:
+      runOnce:
+
+        deploy:
+
+          steps:
+
+          # -------------------------------------------------
+          # STEP 1 — Configurar variables de entorno
+          # -------------------------------------------------
+          # Configura variables necesarias para la aplicación.
+          # WEBSITES_PORT indica a Azure App Service el puerto
+          # interno del contenedor (3000) para enrutar tráfico.
+          # -------------------------------------------------
+
+          - task: AzureAppServiceSettings@1
+            displayName: 'Configurar variables de entorno'
+
             inputs:
-              version: '$(nodeVersion)'
+              azureSubscription: azure-connection
+              appName: $(webAppName)
+              resourceGroupName: $(resourceGroup)
 
-          # Paso 2: Restaurar dependencias
-          - script: |
-              corepack enable
-              corepack prepare pnpm@9.15.9 --activate
-            displayName: 'Restaurar: Activar pnpm'
+              appSettings: |
+                [
+                  {
+                    "name": "API_PREFIX",
+                    "value": "$(API_PREFIX)",
+                    "slotSetting": false
+                  },
+                  {
+                    "name": "DATABASE_URL",
+                    "value": "$(DATABASE_URL)",
+                    "slotSetting": false
+                  },
+                  {
+                    "name": "JWT_EXPIRES_IN",
+                    "value": "$(JWT_EXPIRES_IN)",
+                    "slotSetting": false
+                  },
+                  {
+                    "name": "JWT_REFRESH_EXPIRES_IN",
+                    "value": "$(JWT_REFRESH_EXPIRES_IN)",
+                    "slotSetting": false
+                  },
+                  {
+                    "name": "JWT_REFRESH_SECRET",
+                    "value": "$(JWT_REFRESH_SECRET)",
+                    "slotSetting": false
+                  },
+                  {
+                    "name": "JWT_SECRET",
+                    "value": "$(JWT_SECRET)",
+                    "slotSetting": false
+                  },
+                  {
+                    "name": "PORT",
+                    "value": "$(PORT)",
+                    "slotSetting": false
+                  },
+                  {
+                    "name": "WEBSITES_PORT",
+                    "value": "3000",
+                    "slotSetting": false
+                  }
+                ]
 
-          - script: |
-              pnpm install --no-frozen-lockfile --ignore-scripts
-            displayName: 'Restaurar: Instalar dependencias con pnpm'
+          # -------------------------------------------------
+          # STEP 2 — Desplegar contenedor Docker
+          # -------------------------------------------------
+          # Azure App Service descarga la imagen Docker
+          # desde Azure Container Registry y ejecuta
+          # el contenedor automáticamente.
+          # -------------------------------------------------
 
-          # Paso 3: Generar cliente de Prisma
-          - script: |
-              pnpm run prisma:generate
-            displayName: 'Generar: Cliente Prisma'
+          - task: AzureWebAppContainer@1
+            displayName: 'Desplegar contenedor Docker'
 
-          # Paso 4: Compilar aplicación
-          - script: |
-              pnpm run build
-            displayName: 'Compilar: Build NestJS project'
-
-          # Paso 5: Publicar artefactos de build (dist)
-          - task: PublishBuildArtifacts@1
-            displayName: 'Publicar: Artefactos de build (dist)'
             inputs:
-              pathToPublish: '$(Build.ArtifactStagingDirectory)'
-              artifactName: 'dist-output'
+              azureSubscription: azure-connection
+              appName: $(webAppName)
 
-  # ============================================================================
-  # STAGE 2: Testing (Pruebas y Validación de Calidad)
-  # Objetivo: Ejecutar pruebas unitarias y validar funcionamiento
-  # Condición: Solo se ejecuta si CI es exitoso
-  # ============================================================================
-  - stage: Testing
-    displayName: 'Stage 2: Testing - Validación de Calidad'
-    dependsOn: CI
-    condition: succeeded()
-    jobs:
-      - job: TestJob
-        displayName: 'Test: Ejecutar validaciones'
-        steps:
-          # Paso 1: Instalar Node.js SDK
-          - task: UseNode@1
-            displayName: 'Instalar Node.js SDK (v$(nodeVersion))'
-            inputs:
-              version: '$(nodeVersion)'
-
-          # Paso 2: Instalar dependencias
-          - script: |
-              corepack enable
-              corepack prepare pnpm@9.15.9 --activate
-              pnpm install --no-frozen-lockfile --ignore-scripts
-            displayName: 'Restaurar: Instalar dependencias'
-
-          # Paso 3: Generar cliente de Prisma
-          - script: |
-              pnpm run prisma:generate
-            displayName: 'Generar: Cliente Prisma'
-
-          # Paso 4: Compilar para tests
-          - script: |
-              pnpm run build
-            displayName: 'Compilar: Build NestJS project'
-
-          # Paso 5: Construir imagen Docker
-          - script: |
-              docker build \
-                --tag $(imageName):$(imageTag) \
-                --tag $(imageName):latest \
-                .
-            displayName: 'Test: Construir imagen Docker'
-
-          # Paso 5: Ejecutar contenedor para validación
-          - script: |
-              docker run -d \
-                --name bakery-test \
-                -p 3000:3000 \
-                -e DATABASE_URL="$(DATABASE_URL)" \
-                -e JWT_SECRET="$(JWT_SECRET)" \
-                -e JWT_REFRESH_SECRET="$(JWT_REFRESH_SECRET)" \
-                -e JWT_EXPIRES_IN="$(JWT_EXPIRES_IN)" \
-                -e JWT_REFRESH_EXPIRES_IN="$(JWT_REFRESH_EXPIRES_IN)" \
-                -e PORT="$(PORT)" \
-                -e API_PREFIX="$(API_PREFIX)" \
-                $(imageName):latest
-              echo "✓ Contenedor iniciado"
-            displayName: 'Test: Ejecutar contenedor'
-
-          # Paso 6: Validar funcionamiento de la aplicación
-          - script: |
-              echo "Esperando que la app inicie..."
-              sleep 15
-              if curl --fail http://localhost:3000/$(API_PREFIX); then
-                echo "✓ OK - La app responde correctamente"
-              else
-                echo "✗ ERROR - La app no responde"
-                exit 1
-              fi
-            displayName: 'Test: Validar funcionamiento (Health Check)'
-
-          # Paso 7: Mostrar logs y estado
-          - script: |
-              echo "=== Logs del contenedor ==="
-              docker logs bakery-test
-              echo ""
-              echo "=== Imagen generada ==="
-              docker images | grep $(imageName)
-              echo ""
-              echo "=== Contenedor en ejecución ==="
-              docker ps | grep bakery-test
-            displayName: 'Test: Mostrar estado y logs'
-            condition: always()
-
-          # Paso 8: Ejecutar pruebas unitarias (si existen)
-          - script: |
-              pnpm run test || echo "No hay tests configurados"
-            displayName: 'Test: Ejecutar pruebas unitarias'
-            condition: always()
-
-          # Paso 9: Limpiar contenedor de prueba
-          - script: |
-              docker stop bakery-test
-              docker rm bakery-test
-              echo "✓ Contenedor de prueba limpiado"
-            displayName: 'Test: Limpiar recursos'
-            condition: always()
-
-  # ============================================================================
-  # STAGE 3: Delivery (Entrega y Despliegue)
-  # Objetivo: Publicar y desplegar la aplicación en producción
-  # Condición: Solo se ejecuta si CI y Testing son exitosos
-  # ============================================================================
-  - stage: Delivery
-    displayName: 'Stage 3: Delivery - Entrega a Producción'
-    dependsOn: Testing
-    condition: false
-    jobs:
-      - job: DeliveryJob
-        displayName: 'Deploy: Publicar en Digital Ocean'
-        steps:
-          # Paso 1: Publicar aplicación (generar artefactos)
-          - script: |
-              echo "=== Preparando artefactos para entrega ==="
-              ls -la dist/
-              echo "✓ Artefactos listos para despliegue"
-            displayName: 'Deploy: Publicar aplicación'
-
-          # Paso 2: Generar artefactos (archivos compilados)
-          - task: CopyFilesOverSSH@0
-            displayName: 'Deploy: Enviar artefactos al servidor'
-            inputs:
-              sshEndpoint: 'digital_ocean_core'
-              contents: |
-                dist/**
-                package.json
-                pnpm-lock.yaml
-              targetFolder: '/var/www/bakery-core'
-              readyTimeout: '30000'
-
-          # Paso 3: Confirmar entrega e iniciar en producción
-          - task: SSH@0
-            displayName: 'Deploy: Instalar y reiniciar en producción'
-            inputs:
-              sshEndpoint: 'digital_ocean_core'
-              runOptions: 'inline'
-              inline: |
-                echo "=== Confirmando entrega en producción ==="
-                
-                # 1. Cargar entorno de Node/NVM
-                export NVM_DIR="$HOME/.nvm"
-                [ -s "$NVM_DIR/nvm.sh" ] && \. "$NVM_DIR/nvm.sh"
-                
-                # 2. Entrar a la carpeta de despliegue
-                cd /var/www/bakery-core
-                echo "✓ Directorio: $(pwd)"
-                
-                # 3. Activar corepack y pnpm
-                corepack enable
-                corepack prepare pnpm@latest --activate
-                echo "✓ pnpm activado"
-                
-                # 4. Instalar dependencias de producción
-                pnpm install --prod --ignore-scripts
-                echo "✓ Dependencias instaladas"
-
-                # 5. Crear archivo .env con variables del pipeline
-                cat > .env << 'EOF'
-                DATABASE_URL=$(DATABASE_URL)
-                JWT_SECRET=$(JWT_SECRET)
-                JWT_REFRESH_SECRET=$(JWT_REFRESH_SECRET)
-                JWT_EXPIRES_IN=$(JWT_EXPIRES_IN)
-                JWT_REFRESH_EXPIRES_IN=$(JWT_REFRESH_EXPIRES_IN)
-                PORT=$(PORT)
-                API_PREFIX=$(API_PREFIX)
-                EOF
-                echo "✓ Archivo .env creado"
-
-                # 6. Reiniciar con PM2
-                pm2 restart bakery_core || pm2 start dist/main.js --name "bakery_core"
-                echo "✓ Aplicación iniciada con PM2"
-                
-                # 6. Mostrar estado final
-                echo "=== Estado de despliegue ==="
-                pm2 list
-              readyTimeout: '30000'
+              containers: $(acrLoginServer)/$(imageName):$(imageTag)
