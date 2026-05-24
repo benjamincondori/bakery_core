@@ -43,138 +43,32 @@ variables:
 # =========================================================
 # El pipeline está dividido en 3 etapas principales:
 #
-# 1. Testing
+# 1. CI (Continuous Integration)
+#    - Construye la imagen Docker (el Dockerfile maneja
+#      la instalación, generación de Prisma y compilación)
+#    - Publica la imagen en Azure Container Registry
+#
+# 2. Testing
 #    - Instala dependencias con pnpm
 #    - Genera el cliente Prisma
 #    - Ejecuta pruebas automatizadas
 #    - Valida calidad del código
-#
-# 2. CI (Continuous Integration)
-#    - Construye la imagen Docker (el Dockerfile maneja
-#      la instalación, generación de Prisma y compilación)
-#    - Publica la imagen en Azure Container Registry
 #
 # 3. Delivery
 #    - Configura variables de entorno
 #    - Despliega el contenedor en Azure App Service
 #
 # Flujo:
-# Testing → CI → Delivery
+# CI → Testing → Delivery
 # =========================================================
 
 stages:
 
 # =========================================================
-# STAGE 1 — TESTING
+# STAGE 1 — CONTINUOUS INTEGRATION (CI)
 # =========================================================
 # Objetivo:
-# Validar que la aplicación funciona correctamente
-# antes de construir y publicar la imagen Docker.
-#
-# En esta etapa:
-# - Se instalan dependencias con pnpm
-# - Se genera el cliente Prisma
-# - Se ejecutan pruebas automatizadas
-# - Se valida calidad del código
-#
-# Resultado:
-# Solo si las pruebas pasan correctamente,
-# el pipeline continuará al build de la imagen.
-# =========================================================
-
-- stage: Testing
-  displayName: '🧪 Testing'
-
-  jobs:
-
-  # =======================================================
-  # JOB: AutomatedTests
-  # =======================================================
-  # Ejecuta pruebas unitarias y validaciones de calidad.
-  # =======================================================
-
-  - job: AutomatedTests
-    displayName: 'Pruebas Automatizadas'
-
-    pool:
-      vmImage: $(vmImage)
-
-    steps:
-
-    # -----------------------------------------------------
-    # STEP 1 — Obtener código fuente
-    # -----------------------------------------------------
-
-    - checkout: self
-
-    # -----------------------------------------------------
-    # STEP 2 — Configurar Node.js
-    # -----------------------------------------------------
-    # Fija la versión de Node.js para garantizar un entorno
-    # consistente con el Dockerfile (node:22-alpine).
-    # -----------------------------------------------------
-
-    - task: NodeTool@0
-      displayName: 'Configurar Node.js'
-      inputs:
-        versionSpec: '22.x'
-
-    # -----------------------------------------------------
-    # STEP 3 — Instalar dependencias
-    # -----------------------------------------------------
-    # El proyecto usa pnpm como gestor de paquetes.
-    # Se instala globalmente y luego se usa el lockfile
-    # para garantizar reproducibilidad.
-    # -----------------------------------------------------
-
-    - script: |
-        echo "Instalando dependencias..."
-        npm install -g pnpm@9.15.9
-        pnpm install --frozen-lockfile
-      displayName: 'Instalar dependencias'
-
-    # -----------------------------------------------------
-    # STEP 4 — Generar cliente Prisma
-    # -----------------------------------------------------
-    # Genera los tipos TypeScript de Prisma necesarios
-    # para compilar y ejecutar los tests correctamente.
-    # Sin este paso, el compilador no encuentra los tipos.
-    # -----------------------------------------------------
-
-    - script: |
-        echo "Generando cliente Prisma..."
-        pnpm exec prisma generate
-      displayName: 'Generar cliente Prisma'
-
-    # -----------------------------------------------------
-    # STEP 5 — Ejecutar pruebas unitarias
-    # -----------------------------------------------------
-    # Ejecuta los tests automáticos del proyecto con Jest.
-    # -----------------------------------------------------
-
-    - script: |
-        echo "Ejecutando pruebas..."
-        pnpm run test
-      displayName: 'Ejecutar pruebas unitarias'
-
-    # -----------------------------------------------------
-    # STEP 6 — Validación de calidad de código
-    # -----------------------------------------------------
-    # Ejecuta reglas de lint para validar buenas prácticas
-    # y detectar errores de estilo o sintaxis.
-    # -----------------------------------------------------
-
-    - script: |
-        echo "Validando calidad de código..."
-        pnpm run lint
-      displayName: 'Validar calidad de código'
-
-# =========================================================
-# STAGE 2 — CONTINUOUS INTEGRATION (CI)
-# =========================================================
-# Objetivo:
-# Construir y publicar la imagen Docker una vez que
-# los tests han pasado correctamente.
+# Construir y publicar la imagen Docker.
 #
 # En esta etapa:
 # - Se construye la imagen Docker usando el Dockerfile
@@ -188,8 +82,6 @@ stages:
 
 - stage: CI
   displayName: '🔨 Continuous Integration'
-
-  dependsOn: Testing
 
   jobs:
 
@@ -278,6 +170,112 @@ stages:
           latest
 
 # =========================================================
+# STAGE 2 — TESTING
+# =========================================================
+# Objetivo:
+# Validar que la aplicación funciona correctamente.
+#
+# En esta etapa:
+# - Se instalan dependencias con pnpm
+# - Se genera el cliente Prisma
+# - Se ejecutan pruebas automatizadas
+# - Se valida calidad del código
+#
+# Resultado:
+# Solo si las pruebas pasan correctamente,
+# el pipeline continuará al despliegue.
+# =========================================================
+
+- stage: Testing
+  displayName: '🧪 Testing'
+  dependsOn: CI
+  condition: succeeded()
+
+  jobs:
+
+  # =======================================================
+  # JOB: AutomatedTests
+  # =======================================================
+  # Ejecuta pruebas unitarias y validaciones de calidad.
+  # =======================================================
+
+  - job: AutomatedTests
+    displayName: 'Pruebas Automatizadas'
+
+    pool:
+      vmImage: $(vmImage)
+
+    steps:
+
+    # -----------------------------------------------------
+    # STEP 1 — Obtener código fuente
+    # -----------------------------------------------------
+
+    - checkout: self
+
+    # -----------------------------------------------------
+    # STEP 2 — Configurar Node.js
+    # -----------------------------------------------------
+    # Fija la versión de Node.js para garantizar un entorno
+    # consistente con el Dockerfile (node:22-alpine).
+    # -----------------------------------------------------
+
+    - task: NodeTool@0
+      displayName: 'Configurar Node.js'
+      inputs:
+        versionSpec: '22.x'
+
+    # -----------------------------------------------------
+    # STEP 3 — Instalar dependencias
+    # -----------------------------------------------------
+    # El proyecto usa pnpm como gestor de paquetes.
+    # Se instala globalmente y luego se usa el lockfile
+    # para garantizar reproducibilidad.
+    # -----------------------------------------------------
+
+    - script: |
+        echo "Instalando dependencias..."
+        npm install -g pnpm@9.15.9
+        pnpm install --frozen-lockfile
+      displayName: 'Instalar dependencias'
+
+    # -----------------------------------------------------
+    # STEP 4 — Generar cliente Prisma
+    # -----------------------------------------------------
+    # Genera los tipos TypeScript de Prisma necesarios
+    # para ejecutar los tests correctamente.
+    # Sin este paso, el compilador no encuentra los tipos.
+    # -----------------------------------------------------
+
+    - script: |
+        echo "Generando cliente Prisma..."
+        pnpm exec prisma generate
+      displayName: 'Generar cliente Prisma'
+
+    # -----------------------------------------------------
+    # STEP 5 — Ejecutar pruebas unitarias
+    # -----------------------------------------------------
+    # Ejecuta los tests automáticos del proyecto con Jest.
+    # -----------------------------------------------------
+
+    - script: |
+        echo "Ejecutando pruebas..."
+        pnpm run test
+      displayName: 'Ejecutar pruebas unitarias'
+
+    # -----------------------------------------------------
+    # STEP 6 — Validación de calidad de código
+    # -----------------------------------------------------
+    # Ejecuta reglas de lint para validar buenas prácticas
+    # y detectar errores de estilo o sintaxis.
+    # -----------------------------------------------------
+
+    - script: |
+        echo "Validando calidad de código..."
+        pnpm run lint
+      displayName: 'Validar calidad de código'
+
+# =========================================================
 # STAGE 3 — DELIVERY
 # =========================================================
 # Objetivo:
@@ -293,10 +291,7 @@ stages:
 
 - stage: Delivery
   displayName: '🚀 Continuous Delivery'
-
-  dependsOn: CI
-
-  # Solo despliega si todos los stages anteriores fueron exitosos
+  dependsOn: Testing
   condition: succeeded()
 
   jobs:
