@@ -308,94 +308,87 @@ stages:
   # hacia Azure App Service.
   # =======================================================
 
-  - deployment: DeployToAzure
+  - job: DeployToAzure
     displayName: 'Despliegue en Azure App Service'
-
-    environment: production
 
     pool:
       vmImage: $(vmImage)
 
-    strategy:
-      runOnce:
+    steps:
 
-        deploy:
+    # -------------------------------------------------
+    # STEP 1 — Configurar variables de entorno
+    # -------------------------------------------------
+    # Configura variables necesarias para la aplicación.
+    # WEBSITES_PORT indica a Azure App Service el puerto
+    # interno del contenedor (3000) para enrutar tráfico.
+    # -------------------------------------------------
 
-          steps:
+    - task: AzureAppServiceSettings@1
+      displayName: 'Configurar variables de entorno'
 
-          # -------------------------------------------------
-          # STEP 1 — Configurar variables de entorno
-          # -------------------------------------------------
-          # Configura variables necesarias para la aplicación.
-          # WEBSITES_PORT indica a Azure App Service el puerto
-          # interno del contenedor (3000) para enrutar tráfico.
-          # -------------------------------------------------
+      inputs:
+        azureSubscription: azure-connection
+        appName: $(webAppName)
+        resourceGroupName: $(resourceGroup)
 
-          - task: AzureAppServiceSettings@1
-            displayName: 'Configurar variables de entorno'
+        appSettings: |
+          [
+            {
+              "name": "API_PREFIX",
+              "value": "$(API_PREFIX)",
+              "slotSetting": false
+            },
+            {
+              "name": "DATABASE_URL",
+              "value": "$(DATABASE_URL)",
+              "slotSetting": false
+            },
+            {
+              "name": "JWT_EXPIRES_IN",
+              "value": "$(JWT_EXPIRES_IN)",
+              "slotSetting": false
+            },
+            {
+              "name": "JWT_REFRESH_EXPIRES_IN",
+              "value": "$(JWT_REFRESH_EXPIRES_IN)",
+              "slotSetting": false
+            },
+            {
+              "name": "JWT_REFRESH_SECRET",
+              "value": "$(JWT_REFRESH_SECRET)",
+              "slotSetting": false
+            },
+            {
+              "name": "JWT_SECRET",
+              "value": "$(JWT_SECRET)",
+              "slotSetting": false
+            },
+            {
+              "name": "PORT",
+              "value": "$(PORT)",
+              "slotSetting": false
+            },
+            {
+              "name": "WEBSITES_PORT",
+              "value": "3000",
+              "slotSetting": false
+            }
+          ]
 
-            inputs:
-              azureSubscription: azure-connection
-              appName: $(webAppName)
-              resourceGroupName: $(resourceGroup)
+    # -------------------------------------------------
+    # STEP 2 — Desplegar contenedor Docker
+    # -------------------------------------------------
+    # Azure App Service descarga la imagen Docker
+    # desde Azure Container Registry y ejecuta
+    # el contenedor automáticamente.
+    # -------------------------------------------------
 
-              appSettings: |
-                [
-                  {
-                    "name": "API_PREFIX",
-                    "value": "$(API_PREFIX)",
-                    "slotSetting": false
-                  },
-                  {
-                    "name": "DATABASE_URL",
-                    "value": "$(DATABASE_URL)",
-                    "slotSetting": false
-                  },
-                  {
-                    "name": "JWT_EXPIRES_IN",
-                    "value": "$(JWT_EXPIRES_IN)",
-                    "slotSetting": false
-                  },
-                  {
-                    "name": "JWT_REFRESH_EXPIRES_IN",
-                    "value": "$(JWT_REFRESH_EXPIRES_IN)",
-                    "slotSetting": false
-                  },
-                  {
-                    "name": "JWT_REFRESH_SECRET",
-                    "value": "$(JWT_REFRESH_SECRET)",
-                    "slotSetting": false
-                  },
-                  {
-                    "name": "JWT_SECRET",
-                    "value": "$(JWT_SECRET)",
-                    "slotSetting": false
-                  },
-                  {
-                    "name": "PORT",
-                    "value": "$(PORT)",
-                    "slotSetting": false
-                  },
-                  {
-                    "name": "WEBSITES_PORT",
-                    "value": "3000",
-                    "slotSetting": false
-                  }
-                ]
+    - task: AzureWebAppContainer@1
+      displayName: 'Desplegar contenedor Docker'
 
-          # -------------------------------------------------
-          # STEP 2 — Desplegar contenedor Docker
-          # -------------------------------------------------
-          # Azure App Service descarga la imagen Docker
-          # desde Azure Container Registry y ejecuta
-          # el contenedor automáticamente.
-          # -------------------------------------------------
+      inputs:
+        azureSubscription: azure-connection
+        appName: $(webAppName)
 
-          - task: AzureWebAppContainer@1
-            displayName: 'Desplegar contenedor Docker'
-
-            inputs:
-              azureSubscription: azure-connection
-              appName: $(webAppName)
-
-              containers: $(acrLoginServer)/$(imageName):$(imageTag)
+        containers: $(acrLoginServer)/$(imageName):$(imageTag)
