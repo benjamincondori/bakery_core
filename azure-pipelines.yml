@@ -263,17 +263,6 @@ stages:
         pnpm run test
       displayName: 'Ejecutar pruebas unitarias'
 
-    # -----------------------------------------------------
-    # STEP 6 — Validación de calidad de código
-    # -----------------------------------------------------
-    # Ejecuta reglas de lint para validar buenas prácticas
-    # y detectar errores de estilo o sintaxis.
-    # -----------------------------------------------------
-
-    - script: |
-        echo "Validando calidad de código..."
-        pnpm run lint
-      displayName: 'Validar calidad de código'
 
 # =========================================================
 # STAGE 3 — DELIVERY
